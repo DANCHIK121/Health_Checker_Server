@@ -31,6 +31,7 @@ async fn main() {
         .route("/", get(|| async {Redirect::permanent("/api/health")}))
         .route("/api/health", get(handlers::health_handler))
         .route("/api/upload", post(handlers::upload_handler))
+        .route("/api/scan-qr", post(handlers::scan_qr_handler))
 
         // Ограничение по размеру приходящего пакета
         .layer(DefaultBodyLimit::max(20 * 1024 * 1024));

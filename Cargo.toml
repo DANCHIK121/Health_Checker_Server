@@ -4,9 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+rxing = "0.5"
 image = "0.25"
 tracing = "0.1"
-imageproc = "0.23"
+imageproc = "0.24"
 serde_json = "1.0"
 leptess = "0.14.0"
 tracing-subscriber = "0.3"

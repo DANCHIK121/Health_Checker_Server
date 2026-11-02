@@ -15,10 +15,35 @@ use uuid::Uuid;
 use crate::structs;
 use crate::tesseract_ocr;
 
+/// Handler для проверки работоспособности
 pub async fn health_handler() -> impl IntoResponse {
     "OK"
 }
 
+/// Handler для получения текста qr
+pub async fn scan_qr_handler(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(payload): Json<structs::QrRequest>,
+) -> Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    info!("POST запрос на /api/scan-qr от {}", addr);
+
+    let recognized_text = payload.qr_content;
+
+    Ok((
+        StatusCode::OK,
+        Json(
+            serde_json::to_value(structs::UploadResponse {
+                status: "success".to_string(),
+                filename: "qr_data".to_string(),
+                bytes_received: recognized_text.len() as usize,
+                recognized_text,
+            })
+            .unwrap(),
+        ),
+    ))
+}
+
+/// Handler для загрузки фото
 pub async fn upload_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     mut multipart: Multipart,
@@ -74,7 +99,6 @@ pub async fn upload_handler(
             }
         }
 
-        // --- КРИТИЧНО: flush перед OCR ---
         if let Err(e) = file.flush().await {
             error!("Ошибка flush {:?}: {}", filepath, e);
             return Err((
@@ -86,10 +110,8 @@ pub async fn upload_handler(
 
         info!("Файл сохранён: {}, {} байт — запускаю OCR", filename, total_bytes);
 
-        // --- OCR вне async-контекста ---
         let ocr_path = filepath.to_string_lossy().into_owned();
         let recognized_text: String = match tokio::task::spawn_blocking(move || {
-            // ← здесь конвертируем Box<dyn StdError> в String
             tesseract_ocr::recognize(&ocr_path).map_err(|e| e.to_string())
         })
         .await
