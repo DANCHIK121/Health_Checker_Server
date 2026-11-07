@@ -10,8 +10,13 @@ use axum::{
 };
 
 // Модули проекта
+mod health;
+mod uploads;
+mod product;
 mod structs;
-mod handlers;
+mod additives;
+
+// mod handlers;
 mod tesseract_ocr;
 
 #[tokio::main]
@@ -29,13 +34,22 @@ async fn main() {
 
     // Настройка хендлеров
     let app = Router::new()
+        // Проверка работоспособности сервера
         .route("/", get(|| async {Redirect::permanent("/api/health")}))
-        .route("/api/health", get(handlers::health_handler))
-        .route("/api/upload", post(handlers::upload_handler))
-        .route("/api/scan-qr", post(handlers::scan_qr_handler))
-        //.route("/api/additives/import", post(handlers::import_additives_handler))
-        .route("/api/additives", get(handlers::get_additives_handler))
-        .route("/api/product/composition", post(handlers::receive_composition_handler))
+        .route("/api/health", get(health::health_handler))
+        // Поиск информации о продукте
+        .route("/api/product/search", post(product::search_product_handler))
+        .route("/api/product/composition", post(product::receive_composition_handler))
+        // Анализ добавок
+        .route("/api/additives", get(additives::get_additives_handler))
+        .route("/api/additives/import", post(additives::import_additives_handler))
+        // Загрузка фото с телефона
+        .route("/api/upload", post(uploads::upload_handler))
+        
+        // .route("/api/scan-qr", post(handlers::scan_qr_handler))
+        // .route("/api/additives/import", post(handlers::import_additives_handler))
+        // .route("/api/additives", get(handlers::get_additives_handler))
+        // .route("/api/product/composition", post(handlers::receive_composition_handler))
 
         // Ограничение по размеру приходящего пакета
         .layer(DefaultBodyLimit::max(20 * 1024 * 1024));

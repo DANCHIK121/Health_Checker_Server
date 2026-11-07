@@ -1,5 +1,3 @@
-use image::DynamicImage;
-
 mod qr;
 mod ocr;
 

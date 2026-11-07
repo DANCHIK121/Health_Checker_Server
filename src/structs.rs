@@ -8,11 +8,6 @@ pub struct UploadResponse {
     pub recognized_text: String,
 }
 
-#[derive(Deserialize)]
-pub struct QrRequest {
-    pub qr_content: String,
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ProductCompositionRequest {
     pub barcode: String,
