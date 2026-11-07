@@ -1,60 +1,82 @@
-/// Проверяет, содержит ли строка допустимый штрихкод.
-#[allow(dead_code)]
-pub fn is_valid_barcode(barcode: &str) -> bool {
-    let barcode = barcode.trim();
+/// Проверяет контрольную цифру GTIN.
+fn has_valid_checksum(code: &str) -> bool {
+    if !matches!(code.len(), 8 | 12 | 13 | 14)
+        || !code.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
 
-    barcode.chars().all(|c| c.is_ascii_digit())
-        && matches!(barcode.len(), 8 | 12 | 13 | 14)
+    let digits: Vec<u32> = code
+        .bytes()
+        .map(|b| (b - b'0') as u32)
+        .collect();
+
+    let check_digit = digits[digits.len() - 1];
+
+    let sum: u32 = digits[..digits.len() - 1]
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, digit)| {
+            digit * if index % 2 == 0 { 3 } else { 1 }
+        })
+        .sum();
+
+    (10 - sum % 10) % 10 == check_digit
 }
 
-/// Извлекает штрихкод из входящей строки.
-///
-/// Поддерживает:
-/// - EAN-8
-/// - UPC-A
-/// - EAN-13
-/// - GTIN-14
-/// - GS1 с идентификатором (01)
-#[allow(dead_code)]
-pub fn extract_barcode(input: &str) -> Option<String> {
-    let input = input.trim();
+/// Проверяет допустимость штрихкода.
+pub fn is_valid_barcode(barcode: &str) -> bool {
+    has_valid_checksum(barcode.trim())
+}
 
-    // GS1: (01) + GTIN-14
-    if let Some(position) = input.find("(01)") {
-        let value = &input[position + 4..];
+/// Проверяет и возвращает GTIN-14 из GS1 AI (01).
+fn extract_gs1_gtin(input: &str) -> Option<String> {
+    let input = input
+        .strip_prefix("]d2")
+        .unwrap_or(input)
+        .trim();
 
-        let digits: String = value
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
+    // Формат: (01)04601234567890
+    if let Some(pos) = input.find("(01)") {
+        let start = pos + 4;
+        let candidate = input.get(start..start + 14)?;
 
-        if digits.len() == 14 {
-            return Some(normalize_barcode(&digits));
+        if has_valid_checksum(candidate) {
+            return Some(candidate.to_string());
         }
     }
 
-    // Обычный штрихкод или URL с цифрами
-    let digits: String = input
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect();
+    // Формат без скобок: 0104601234567890
+    // AI 01 должен находиться в начале GS1-данных.
+    if let Some(data) = input.strip_prefix("01") {
+        let candidate = data.get(..14)?;
 
-    // Проверяем длину
-    if is_valid_barcode(&digits) {
-        return Some(normalize_barcode(&digits));
+        if has_valid_checksum(candidate) {
+            return Some(candidate.to_string());
+        }
     }
 
     None
 }
 
-/// Нормализует GTIN-14.
-///
-/// Убирает ведущий ноль, если он используется
-/// для представления EAN-13.
-pub fn normalize_barcode(barcode: &str) -> String {
-    if barcode.len() == 14 && barcode.starts_with('0') {
-        barcode[1..].to_string()
-    } else {
-        barcode.to_string()
+/// Извлекает GTIN из обычного штрихкода или GS1 QR/DataMatrix.
+pub fn extract_gtin(raw: &str) -> Option<String> {
+    let value = raw.trim();
+
+    if value.is_empty() {
+        return None;
     }
+
+    // Сначала пробуем распознать GS1.
+    if let Some(gtin) = extract_gs1_gtin(value) {
+        return Some(gtin);
+    }
+
+    // Обычный EAN-8, UPC-A, EAN-13 или GTIN-14.
+    if has_valid_checksum(value) {
+        return Some(value.to_string());
+    }
+
+    None
 }

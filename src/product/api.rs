@@ -4,82 +4,145 @@ use axum::{
     extract::ConnectInfo,
     response::IntoResponse,
 };
-use tracing::info;
-use std::net::SocketAddr;
+use std::{
+    time::Instant,
+    net::SocketAddr,
+};
+use uuid::Uuid;
 use serde_json::{json, Value};
+use tracing::{error, info, warn};
 
-// Файлы проекта
+// Модули проекта
 use crate::structs;
-use crate::product::models;
+use super::{barcode, models, services};
 
-/// Handler для приёма и сохранения информации о составе продукта
+/// Handler для приёма и сохранения информации о составе продукта.
 pub async fn receive_composition_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(payload): Json<structs::ProductCompositionRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<Value>)> {
+    let request_id = Uuid::new_v4();
+    let started = Instant::now();
 
     info!(
-        "Получен состав продукта от {}: {}",
-        addr,
-        payload.barcode
+        request_id = %request_id,
+        client = %addr,
+        method = "POST",
+        endpoint = "/api/product/composition",
+        barcode = %payload.barcode,
+        "Получен запрос на сохранение состава продукта"
     );
 
     if payload.barcode.trim().is_empty() {
+        warn!(
+            request_id = %request_id,
+            client = %addr,
+            "Получен пустой штрихкод"
+        );
+
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
+            Json(json!({
                 "status": "error",
-                "message": "Штрихкод не указан"
+                "message": "Штрихкод не указан",
+                "request_id": request_id.to_string()
             })),
         ));
     }
 
     let additives_count = payload.additives_tags.len();
 
-    // Сохраняем полученный состав
     tokio::fs::create_dir_all("./data/products")
         .await
-        .map_err(|e| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "status": "error",
-                "message": e.to_string()
-            })),
-        ))?;
+        .map_err(|e| {
+            error!(
+                request_id = %request_id,
+                error = %e,
+                "Ошибка создания директории продуктов"
+            );
 
-    let safe_barcode: String = payload.barcode
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "status": "error",
+                    "message": e.to_string(),
+                    "request_id": request_id.to_string()
+                })),
+            )
+        })?;
+
+    let safe_barcode: String = payload
+        .barcode
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
+
+    if safe_barcode.is_empty() {
+        warn!(
+            request_id = %request_id,
+            "После очистки штрихкод оказался пустым"
+        );
+
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "status": "error",
+                "message": "Некорректный штрихкод",
+                "request_id": request_id.to_string()
+            })),
+        ));
+    }
 
     let filepath = format!(
         "./data/products/{}.json",
         safe_barcode
     );
 
-    let json = serde_json::to_vec_pretty(&payload)
-        .map_err(|e| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "status": "error",
-                "message": e.to_string()
-            })),
-        ))?;
+    let serialized = serde_json::to_vec_pretty(&payload)
+        .map_err(|e| {
+            error!(
+                request_id = %request_id,
+                error = %e,
+                "Ошибка сериализации состава продукта"
+            );
 
-    tokio::fs::write(&filepath, json)
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "status": "error",
+                    "message": e.to_string(),
+                    "request_id": request_id.to_string()
+                })),
+            )
+        })?;
+
+    tokio::fs::write(&filepath, serialized)
         .await
-        .map_err(|e| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "status": "error",
-                "message": e.to_string()
-            })),
-        ))?;
+        .map_err(|e| {
+            error!(
+                request_id = %request_id,
+                filepath = %filepath,
+                error = %e,
+                "Ошибка сохранения состава продукта"
+            );
+
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "status": "error",
+                    "message": e.to_string(),
+                    "request_id": request_id.to_string()
+                })),
+            )
+        })?;
 
     info!(
-        "Состав продукта {} сохранён. Добавок: {}",
-        safe_barcode,
-        additives_count
+        request_id = %request_id,
+        client = %addr,
+        barcode = %safe_barcode,
+        additives_count = additives_count,
+        elapsed_ms = started.elapsed().as_millis(),
+        "Состав продукта успешно сохранён"
     );
 
     Ok(Json(structs::ProductCompositionResponse {
@@ -90,86 +153,117 @@ pub async fn receive_composition_handler(
     }))
 }
 
-/// Handler для поиска информации о продукте по штрихкоду
-/// через API Open Food Facts.
+/// Handler для поиска информации о продукте через Open Food Facts.
 pub async fn search_product_handler(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(request): Json<models::ProductSearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let request_id = Uuid::new_v4();
+    let started = Instant::now();
 
-    // Проверяем штрихкод
-    let barcode = request.barcode.trim();
-
-    if barcode.is_empty()
-        || !barcode.chars().all(|c| c.is_ascii_digit())
-        || !(8..=14).contains(&barcode.len())
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "Некорректный штрихкод"
-            })),
-        ));
-    }
-
-    // Формируем URL Open Food Facts
-    let url = format!(
-        "https://world.openfoodfacts.org/api/v3/product/{}.json?fields=product_name,brands,ingredients_text,nutriscore_grade,nova_group,additives_tags",
-        barcode
+    info!(
+        request_id = %request_id,
+        client = %addr,
+        method = "POST",
+        endpoint = "/api/product/search",
+        raw_code_length = request.barcode.len(),
+        "Получен запрос на поиск продукта"
     );
 
-    // Отправляем запрос
-    let response = match reqwest::get(&url).await {
-        Ok(response) => response,
-        Err(error) => {
+    // ==========================================
+    // ИЗВЛЕЧЕНИЕ GTIN
+    // ==========================================
+
+    let barcode = barcode::extract_gtin(&request.barcode);
+
+    let barcode = match barcode {
+        Some(code) => {
+            info!(
+                request_id = %request_id,
+                barcode = %code,
+                "GTIN успешно извлечён"
+            );
+
+            code
+        }
+        None => {
+            warn!(
+                request_id = %request_id,
+                client = %addr,
+                "Не удалось извлечь GTIN из входящей строки"
+            );
+
             return Err((
-                StatusCode::BAD_GATEWAY,
+                StatusCode::BAD_REQUEST,
                 Json(json!({
-                    "error": "Не удалось подключиться к Open Food Facts",
-                    "details": error.to_string()
+                    "success": false,
+                    "error": "Некорректный штрихкод",
+                    "request_id": request_id.to_string()
                 })),
             ));
         }
     };
 
-    // Проверяем HTTP-статус
-    let response = match response.error_for_status() {
-        Ok(response) => response,
-        Err(error) => {
-            return Err((
-                StatusCode::BAD_GATEWAY,
+    // ==========================================
+    // ЗАПРОС К OPEN FOOD FACTS
+    // ==========================================
+
+    info!(
+        request_id = %request_id,
+        barcode = %barcode,
+        "Начинаем поиск продукта в Open Food Facts"
+    );
+
+    let product = services::fetch_product(&barcode)
+        .await
+        .map_err(|error_message| {
+            let status = if error_message == "Продукт не найден" {
+                warn!(
+                    request_id = %request_id,
+                    barcode = %barcode,
+                    error = %error_message,
+                    "Продукт отсутствует в Open Food Facts"
+                );
+
+                StatusCode::NOT_FOUND
+            } else {
+                error!(
+                    request_id = %request_id,
+                    barcode = %barcode,
+                    error = %error_message,
+                    "Ошибка получения продукта из Open Food Facts"
+                );
+
+                StatusCode::BAD_GATEWAY
+            };
+
+            (
+                status,
                 Json(json!({
-                    "error": "Open Food Facts вернул ошибку",
-                    "details": error.to_string()
+                    "success": false,
+                    "error": error_message,
+                    "barcode": barcode,
+                    "request_id": request_id.to_string()
                 })),
-            ));
-        }
-    };
+            )
+        })?;
 
-    // Получаем JSON
-    let data: Value = match response.json().await {
-        Ok(data) => data,
-        Err(error) => {
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "error": "Не удалось обработать ответ Open Food Facts",
-                    "details": error.to_string()
-                })),
-            ));
-        }
-    };
+    // ==========================================
+    // УСПЕШНЫЙ РЕЗУЛЬТАТ
+    // ==========================================
 
-    // Проверяем, найден ли продукт
-    if data["status"].as_i64() != Some(1) {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "error": "Продукт не найден",
-                "barcode": barcode
-            })),
-        ));
-    }
+    info!(
+        request_id = %request_id,
+        client = %addr,
+        barcode = %barcode,
+        elapsed_ms = started.elapsed().as_millis(),
+        "Продукт успешно найден, возвращаем JSON"
+    );
 
-    // Возвращаем полученную информацию
-    Ok(Json(data))
+    Ok(Json(json!({
+        "success": true,
+        "barcode": barcode,
+        "product": product,
+        "request_id": request_id.to_string()
+    })))
 }

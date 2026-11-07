@@ -11,17 +11,20 @@ use axum::{
 
 // Модули проекта
 mod health;
-mod uploads;
 mod product;
 mod structs;
 mod additives;
-
-// mod handlers;
 mod tesseract_ocr;
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt::init();
+    // Настройка логирования
+    tracing_subscriber::fmt()
+        .with_target(true)
+        .with_thread_ids(true)
+        .with_file(true)
+        .with_line_number(true)
+        .init();
 
     // Директория для хранения полученных фото
     let upload_dir = "./uploads";
@@ -44,12 +47,7 @@ async fn main() {
         .route("/api/additives", get(additives::get_additives_handler))
         .route("/api/additives/import", post(additives::import_additives_handler))
         // Загрузка фото с телефона
-        .route("/api/upload", post(uploads::upload_handler))
-        
-        // .route("/api/scan-qr", post(handlers::scan_qr_handler))
-        // .route("/api/additives/import", post(handlers::import_additives_handler))
-        // .route("/api/additives", get(handlers::get_additives_handler))
-        // .route("/api/product/composition", post(handlers::receive_composition_handler))
+        // .route("/api/upload", post(uploads::upload_handler))
 
         // Ограничение по размеру приходящего пакета
         .layer(DefaultBodyLimit::max(20 * 1024 * 1024));
