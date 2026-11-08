@@ -1,7 +1,11 @@
 use serde::Deserialize;
 
-/// Запрос на поиск продукта по штрихкоду
+/// Запрос на поиск продукта по штрихкоду или названию.
 #[derive(Debug, Deserialize)]
 pub struct ProductSearchRequest {
-    pub barcode: String,
+    #[serde(default)]
+    pub barcode: Option<String>,
+
+    #[serde(default)]
+    pub name: Option<String>,
 }

@@ -153,7 +153,8 @@ pub async fn receive_composition_handler(
     }))
 }
 
-/// Handler для поиска информации о продукте через Open Food Facts.
+
+/// Handler для поиска продукта через агрегатор источников.
 pub async fn search_product_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(request): Json<models::ProductSearchRequest>,
@@ -161,109 +162,208 @@ pub async fn search_product_handler(
     let request_id = Uuid::new_v4();
     let started = Instant::now();
 
+    let barcode_input = request
+        .barcode
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let product_name = request
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
     info!(
         request_id = %request_id,
         client = %addr,
         method = "POST",
         endpoint = "/api/product/search",
-        raw_code_length = request.barcode.len(),
+        raw_code_length = barcode_input.map(str::len).unwrap_or(0),
+        has_name = product_name.is_some(),
         "Получен запрос на поиск продукта"
     );
 
-    // ==========================================
-    // ИЗВЛЕЧЕНИЕ GTIN
-    // ==========================================
-
-    let barcode = barcode::extract_gtin(&request.barcode);
-
-    let barcode = match barcode {
-        Some(code) => {
+    // Пока поиск по названию не подключён.
+    let Some(raw_barcode) = barcode_input else {
+        if let Some(name) = product_name {
+            let mut result = services::search_products_by_name(name)
+                .await
+                .map_err(|error_message| {
+                    error!(
+                        request_id = %request_id,
+                        error = %error_message,
+                        "Ошибка поиска продукта по названию"
+                    );
+    
+                    let details: Value = serde_json::from_str(&error_message)
+                        .unwrap_or_else(|_| {
+                            json!({ "message": error_message })
+                        });
+    
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "success": false,
+                            "details": details,
+                            "request_id": request_id.to_string()
+                        })),
+                    )
+                })?;
+    
+            if let Some(object) = result.as_object_mut() {
+                object.insert(
+                    "request_id".to_string(),
+                    json!(request_id.to_string()),
+                );
+            }
+    
             info!(
                 request_id = %request_id,
-                barcode = %code,
-                "GTIN успешно извлечён"
+                elapsed_ms = started.elapsed().as_millis(),
+                "Поиск по названию завершён"
             );
-
-            code
+    
+            return Ok(Json(result));
         }
+    
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "message": "Укажите штрихкод или название продукта",
+                "request_id": request_id.to_string()
+            })),
+        ));
+    };
+
+    // Извлекаем GTIN.
+    let barcode = match barcode::extract_gtin(raw_barcode) {
+        Some(code) => code,
+
         None => {
             warn!(
                 request_id = %request_id,
                 client = %addr,
-                "Не удалось извлечь GTIN из входящей строки"
+                "Не удалось извлечь корректный GTIN"
             );
 
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({
                     "success": false,
-                    "error": "Некорректный штрихкод",
+                    "message": "Некорректный штрихкод",
                     "request_id": request_id.to_string()
                 })),
             ));
         }
     };
 
-    // ==========================================
-    // ЗАПРОС К OPEN FOOD FACTS
-    // ==========================================
-
     info!(
         request_id = %request_id,
         barcode = %barcode,
-        "Начинаем поиск продукта в Open Food Facts"
+        "Запускаем агрегатор продуктов"
     );
 
-    let product = services::fetch_product(&barcode)
-        .await
-        .map_err(|error_message| {
-            let status = if error_message == "Продукт не найден" {
+    // Запрашиваем все подключённые источники.
+    let mut result = match services::fetch_product(&barcode).await {
+        Ok(product) => product,
+
+        Err(error_message) => {
+            let details: Value = serde_json::from_str(&error_message)
+                .unwrap_or_else(|_| {
+                    json!({
+                        "message": error_message
+                    })
+                });
+
+            let provider_status = details
+                .get("provider_status")
+                .cloned()
+                .unwrap_or(Value::Null);
+
+            // 404 возвращаем только тогда, когда каждый источник
+            // явно сообщил, что продукт не найден.
+            let all_not_found = provider_status
+                .as_object()
+                .map(|providers| {
+                    !providers.is_empty()
+                        && providers.values().all(|provider| {
+                            let success = provider
+                                .get("success")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+
+                            let message = provider
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_lowercase();
+
+                            !success
+                                && (
+                                    message.contains("не найден")
+                                    || message.contains("not found")
+                                    || message.contains("not_found")
+                                )
+                        })
+                })
+                .unwrap_or(false);
+
+            let status = if all_not_found {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+
+            if status == StatusCode::NOT_FOUND {
                 warn!(
                     request_id = %request_id,
                     barcode = %barcode,
-                    error = %error_message,
-                    "Продукт отсутствует в Open Food Facts"
+                    provider_status = %provider_status,
+                    "Продукт не найден ни в одном источнике"
                 );
-
-                StatusCode::NOT_FOUND
             } else {
                 error!(
                     request_id = %request_id,
                     barcode = %barcode,
                     error = %error_message,
-                    "Ошибка получения продукта из Open Food Facts"
+                    "Ошибка агрегатора продуктов"
                 );
+            }
 
-                StatusCode::BAD_GATEWAY
-            };
-
-            (
+            return Err((
                 status,
                 Json(json!({
                     "success": false,
-                    "error": error_message,
                     "barcode": barcode,
+                    "message": details
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Ошибка получения продукта"),
+                    "provider_status": provider_status,
                     "request_id": request_id.to_string()
                 })),
-            )
-        })?;
+            ));
+        }
+    };
 
-    // ==========================================
-    // УСПЕШНЫЙ РЕЗУЛЬТАТ
-    // ==========================================
+    // Агрегатор уже возвращает готовый JSON-объект.
+    // Добавляем request_id непосредственно в него.
+    if let Some(object) = result.as_object_mut() {
+        object.insert(
+            "request_id".to_string(),
+            json!(request_id.to_string()),
+        );
+    }
 
     info!(
         request_id = %request_id,
         client = %addr,
         barcode = %barcode,
         elapsed_ms = started.elapsed().as_millis(),
-        "Продукт успешно найден, возвращаем JSON"
+        "Агрегатор успешно вернул продукт"
     );
 
-    Ok(Json(json!({
-        "success": true,
-        "barcode": barcode,
-        "product": product,
-        "request_id": request_id.to_string()
-    })))
+    Ok(Json(result))
 }

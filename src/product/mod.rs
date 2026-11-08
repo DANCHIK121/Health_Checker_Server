@@ -1,9 +1,11 @@
 // Файлы проекта
 mod api;
 mod models;
+mod merger;
 mod barcode;
 mod services;
 mod providers;
+mod normalizer;
 mod aggregator;
 
 pub use api::{

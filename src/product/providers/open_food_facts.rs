@@ -40,6 +40,19 @@ pub async fn fetch(
         .await
         .map_err(|e| format!("Open Food Facts JSON: {e}"))?;
 
+    let api_status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    
+    if api_status.starts_with("failure") {
+        return Err(format!(
+            "Open Food Facts: {}",
+            data.get("errors")
+                .unwrap_or(&Value::Null)
+        ));
+    }
+
     let product = data
         .get("product")
         .filter(|value| value.is_object())
@@ -51,4 +64,66 @@ pub async fn fetch(
     }
 
     Ok(product)
+}
+
+/// Полнотекстовый поиск продуктов по названию.
+pub async fn search_by_name(
+    client: &Client,
+    name: &str,
+    page_size: u32,
+) -> Result<Vec<Value>, String> {
+    let name = name.trim();
+
+    if name.is_empty() {
+        return Err("Open Food Facts: пустое название".into());
+    }
+
+    let response = client
+        .get("https://world.openfoodfacts.org/cgi/search.pl")
+        .query(&[
+            ("search_terms", name),
+            ("search_simple", "1"),
+            ("action", "process"),
+            ("json", "1"),
+            ("page_size", &page_size.to_string()),
+            ("fields", concat!(
+                "code,product_type,product_name,product_name_ru,",
+                "brands,image_url,ingredients_text,ingredients_text_ru,",
+                "additives_tags,allergens_tags,nutriments,",
+                "categories_tags,countries_tags"
+            )),
+            ("lc", "ru"),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("Open Food Facts search: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Open Food Facts search HTTP: {e}"))?;
+
+    let data: Value = response
+        .json()
+        .await
+        .map_err(|e| format!("Open Food Facts search JSON: {e}"))?;
+
+    let products = data
+        .get("products")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            format!("Open Food Facts: неожиданный ответ поиска: {data}")
+        })?;
+
+    // Не пропускаем явно не пищевые товары.
+    let products = products
+        .iter()
+        .filter(|product| {
+            product
+                .get("product_type")
+                .and_then(Value::as_str)
+                .map(|kind| kind.eq_ignore_ascii_case("food"))
+                .unwrap_or(true)
+        })
+        .cloned()
+        .collect();
+
+    Ok(products)
 }

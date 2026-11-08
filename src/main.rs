@@ -18,6 +18,18 @@ mod tesseract_ocr;
 
 #[tokio::main]
 async fn main() {
+    // Загружаем переменные из .env
+    match dotenvy::dotenv() {
+        Ok(path) => println!("Загружен .env: {}", path.display()),
+        Err(err) => println!("Не удалось загрузить .env: {err}"),
+    }
+
+    // Проверяем наличие ключа
+    match std::env::var("PEREK_API_KEY") {
+        Ok(key) => println!("PEREK_API_KEY найден, длина: {}", key.len()),
+        Err(_) => println!("PEREK_API_KEY НЕ найден"),
+    }
+    
     // Настройка логирования
     tracing_subscriber::fmt()
         .with_target(true)
