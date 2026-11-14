@@ -4,9 +4,11 @@ mod models;
 mod merger;
 mod barcode;
 mod services;
-mod providers;
 mod normalizer;
 mod aggregator;
+
+mod providers;
+mod health_score;
 
 pub use api::{
     search_product_handler,

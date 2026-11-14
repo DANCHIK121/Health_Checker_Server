@@ -165,14 +165,21 @@ pub fn merge(
     let (name, name_source) = choose_field(&sources, "name");
     let (brand, brand_source) = choose_field(&sources, "brand");
     let (image, image_source) = choose_field(&sources, "image");
-    let (ingredients, ingredients_source) =
-        choose_field(&sources, "ingredients");
+    let (ingredients, ingredients_source) = choose_field(&sources, "ingredients");
+
+    // Группа промышленной обработки NOVA.
+    let (nova_group, nova_source) = choose_field(&sources, "nova_group");
+    
+    // Оценка Nutri-Score, если доступна.
+    let (nutriscore_grade, nutriscore_source) = choose_field(&sources, "nutriscore_grade");
 
     for (field, source) in [
         ("name", name_source),
         ("brand", brand_source),
         ("image", image_source),
         ("ingredients", ingredients_source),
+        ("nova_group", nova_source),
+        ("nutriscore_grade", nutriscore_source),
     ] {
         if let Some(source) = source {
             field_sources.insert(field.to_string(), json!(source));
@@ -228,6 +235,9 @@ pub fn merge(
         "categories_tags": categories,
 
         "nutrition": nutrition,
+
+        "nova_group": nova_group,
+        "nutriscore_grade": nutriscore_grade,
 
         "quality": quality,
 

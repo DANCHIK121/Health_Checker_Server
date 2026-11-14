@@ -90,6 +90,7 @@ pub async fn search_by_name(
                 "code,product_type,product_name,product_name_ru,",
                 "brands,image_url,ingredients_text,ingredients_text_ru,",
                 "additives_tags,allergens_tags,nutriments,",
+                "nova_group,nutriscore_grade,",
                 "categories_tags,countries_tags"
             )),
             ("lc", "ru"),

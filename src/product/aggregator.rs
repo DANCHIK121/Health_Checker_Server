@@ -1,6 +1,6 @@
 use reqwest::Client;
-use serde_json::{json, Value};
 use std::time::Duration;
+use serde_json::{json, Value};
 
 use super::{
     barcode,
@@ -10,6 +10,7 @@ use super::{
         perek,
         roskachestvo,
     },
+    health_score,
 };
 
 fn provider_enabled(name: &str) -> bool {
@@ -144,12 +145,37 @@ pub async fn aggregate(
         }).to_string());
     }
 
-    // Объединяем данные.
-    let product = merger::merge(
+    // Объединяем данные из всех доступных источников.
+    let mut product = merger::merge(
         off_product.as_ref(),
         perek_product.as_ref(),
         rosk_product.as_ref(),
     );
+    
+    // Рассчитываем потенциальный риск продукта.
+    // Оценка выполняется после объединения данных,
+    // чтобы использовать информацию всех провайдеров.
+    let health_score = health_score::calculate(&product);
+    
+    // Преобразуем результат в JSON.
+    // Вместо unwrap() возвращаем контролируемую ошибку.
+    let health_score_json = serde_json::to_value(health_score)
+        .map_err(|e| {
+            format!("Ошибка сериализации health_score: {e}")
+        })?;
+    
+    // Добавляем оценку в объект продукта.
+    if let Some(product_object) = product.as_object_mut() {
+        product_object.insert(
+            "health_score".to_string(),
+            health_score_json,
+        );
+    } else {
+        return Err(
+            "Ошибка: результат объединения продукта не является JSON-объектом"
+                .into()
+        );
+    }
 
     // Итоговый ответ.
     Ok(json!({

@@ -1,4 +1,4 @@
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
 fn get_value<'a>(value: &'a Value, paths: &[&str]) -> Option<&'a Value> {
     for path in paths {
@@ -9,7 +9,9 @@ fn get_value<'a>(value: &'a Value, paths: &[&str]) -> Option<&'a Value> {
         }
 
         if let Some(found) = current {
-            if !found.is_null() && !found.as_str().is_some_and(|s| s.trim().is_empty()) {
+            if !found.is_null()
+                && !found.as_str().is_some_and(|s| s.trim().is_empty())
+            {
                 return Some(found);
             }
         }
@@ -34,6 +36,21 @@ fn get_string(value: &Value, paths: &[&str]) -> Option<String> {
     }
 
     None
+}
+
+/// Извлекает числовое значение, включая числа в виде строк.
+fn get_number(value: &Value, paths: &[&str]) -> Option<f64> {
+    let value = get_value(value, paths)?;
+
+    let number = value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().replace(',', ".").parse().ok())?;
+
+    if number.is_finite() && number >= 0.0 {
+        Some(number)
+    } else {
+        None
+    }
 }
 
 fn get_array(value: &Value, paths: &[&str]) -> Vec<String> {
@@ -81,32 +98,52 @@ fn normalize_tags(tags: Vec<String>) -> Vec<String> {
     result
 }
 
+/// Нормализует пищевую ценность.
 fn normalize_nutrition(value: &Value) -> Value {
-    let nutriments = get_value(value, &["nutriments"])
-        .cloned()
-        .unwrap_or(Value::Null);
+    // Возможные места хранения пищевой ценности.
+    let sources = [
+        get_value(value, &["nutriments"]),
+        get_value(value, &["nutrition"]),
+        Some(value),
+    ];
 
     let mut nutrition = Map::new();
 
-    for field in [
-        "energy-kcal_100g",
-        "proteins_100g",
-        "carbohydrates_100g",
-        "fat_100g",
-        "saturated-fat_100g",
-        "sugars_100g",
-        "fiber_100g",
-        "salt_100g",
-        "sodium_100g",
-    ] {
-        if let Some(number) = nutriments.get(field) {
-            if number.is_number() {
-                let name = field
-                    .strip_suffix("_100g")
-                    .unwrap_or(field)
-                    .replace('-', "_");
+    // Исходное поле -> единое имя в нашем агрегаторе.
+    let fields = [
+        (&["energy-kcal_100g", "energy_kcal_100g", "energy_kcal", "calories_100g", "calories"][..], "energy_kcal"),
+        (&["proteins_100g", "protein_100g", "proteins", "protein"][..], "proteins"),
+        (&["carbohydrates_100g", "carbohydrates"][..], "carbohydrates"),
+        (&["fat_100g", "fat"][..], "fat"),
+        (&["saturated-fat_100g", "saturated_fat_100g", "saturated_fat"][..], "saturated_fat"),
+        (&["sugars_100g", "sugar_100g", "sugars", "sugar"][..], "sugars"),
+        (&["fiber_100g", "dietary_fiber_100g", "fiber"][..], "fiber"),
+        (&["salt_100g", "salt"][..], "salt"),
+        (&["sodium_100g", "sodium"][..], "sodium"),
+    ];
 
-                nutrition.insert(name, number.clone());
+    for (source_fields, normalized_field) in fields {
+        // Не перезаписываем уже найденное значение.
+        if nutrition.contains_key(normalized_field) {
+            continue;
+        }
+
+        let mut found = None;
+
+        for source in sources.iter().flatten() {
+            found = get_number(source, source_fields);
+
+            if found.is_some() {
+                break;
+            }
+        }
+
+        if let Some(number) = found {
+            if let Some(number) = Number::from_f64(number) {
+                nutrition.insert(
+                    normalized_field.to_string(),
+                    Value::Number(number),
+                );
             }
         }
     }
@@ -119,7 +156,10 @@ fn extract_ingredients(product: &Value) -> Option<String> {
     let items = product.get("product_info")?.as_array()?;
 
     for item in items {
-        let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
 
         if name.trim().eq_ignore_ascii_case("состав") {
             return item
@@ -161,34 +201,81 @@ pub fn normalize(source: &str, raw: &Value) -> Value {
         }
     });
 
-    let brand = get_string(product, &["brands", "brand", "manufacturer"]);
+    let brand = get_string(
+        product,
+        &["brands", "brand", "manufacturer"],
+    );
 
     let image = get_string(
         product,
-        &["image_url", "image", "photo", "thumbnail", "research.image"],
+        &[
+            "image_url",
+            "image",
+            "photo",
+            "thumbnail",
+            "research.image",
+        ],
     );
 
+    // Пищевые добавки.
     let additives = normalize_tags(get_array(
         product,
         &["additives_tags", "additives", "e_additives"],
     ));
 
-    let allergens = normalize_tags(get_array(product, &["allergens_tags", "allergens"]));
+    // Аллергены.
+    let allergens = normalize_tags(get_array(
+        product,
+        &["allergens_tags", "allergens"],
+    ));
 
+    // Категории.
     let categories = normalize_tags(get_array(
         product,
         &["categories_tags", "categories", "category_name"],
     ));
 
+    // Пищевая ценность.
     let nutrition = normalize_nutrition(product);
 
-    let rating = get_value(product, &["total_rating", "rating"])
-        .cloned()
-        .unwrap_or(Value::Null);
+    // NOVA.
+    let nova_group = get_value(
+        product,
+        &[
+            "nova_group",
+            "nova_groups",
+            "nova_group_100g",
+        ],
+    )
+    .cloned()
+    .unwrap_or(Value::Null);
 
-    let criteria_ratings = get_value(product, &["criteria_ratings"])
-        .cloned()
-        .unwrap_or(Value::Null);
+    // Nutri-Score.
+    let nutriscore_grade = get_value(
+        product,
+        &[
+            "nutriscore_grade",
+            "nutrition_grades",
+            "nutri_score",
+        ],
+    )
+    .cloned()
+    .unwrap_or(Value::Null);
+
+    // Данные Роскачества.
+    let rating = get_value(
+        product,
+        &["total_rating", "rating"],
+    )
+    .cloned()
+    .unwrap_or(Value::Null);
+
+    let criteria_ratings = get_value(
+        product,
+        &["criteria_ratings"],
+    )
+    .cloned()
+    .unwrap_or(Value::Null);
 
     let quality_info = serde_json::json!({
         "rating": rating,
@@ -209,14 +296,23 @@ pub fn normalize(source: &str, raw: &Value) -> Value {
 
     serde_json::json!({
         "source": source,
+
         "name": name,
         "brand": brand,
         "image": image,
+
         "ingredients": ingredients,
+
         "additives": additives,
         "allergens": allergens,
         "categories": categories,
+
         "nutrition": nutrition,
+
+        // Поля для системы оценки.
+        "nova_group": nova_group,
+        "nutriscore_grade": nutriscore_grade,
+
         "quality": quality_info
     })
 }
